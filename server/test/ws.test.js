@@ -45,6 +45,7 @@ const char = (o) => Object.assign({ name: 'Kenneth', cls: 'Paladin', level: 5, h
   H = require(path.join(__dirname, '..', 'handler.js'));
   const { DynamoDBDocumentClient, UpdateCommand, GetCommand } = require('@aws-sdk/lib-dynamodb');
   const doc = DynamoDBDocumentClient.from(new DynamoDBClient({ endpoint: process.env.DDB_ENDPOINT }));
+  const query = (pk, pre) => doc.send(new (require('@aws-sdk/lib-dynamodb').QueryCommand)({ TableName: 'hud', KeyConditionExpression: 'pk = :p AND begins_with(sk, :s)', ExpressionAttributeValues: { ':p': pk, ':s': pre } })).then(r => r.Items);
   const getItem = (pk, sk) => doc.send(new GetCommand({ TableName: 'hud', Key: { pk, sk } })).then(r => r.Item);
 
   let code, hostToken, A = {}, B = {};
@@ -275,6 +276,31 @@ const char = (o) => Object.assign({ name: 'Kenneth', cls: 'Paladin', level: 5, h
     await call('late2', { t: 'join', code, hostToken }); const w = last('late2');
     assert.equal(Object.keys(w.snapshot.enc.npcs).length, 30);
     await call('dmE', { t: 'combat', action: 'end' }); take('dmE');
+  });
+  await test('leave frees the seat: seat, character and turn-order entry go, and a new player fits', async () => {
+    await call('dmL', { t: 'join', code, hostToken }); take('dmL');
+    const seats0 = (await query('S#' + code, 'SEAT#')).length; assert.equal(seats0, 5);
+    await call('fullX', { t: 'join', code, name: 'Late' }); assert.equal(last('fullX').code, 'full');
+    await call('pE', { t: 'roll', init: 9 }); take('pE'); take('dmL');
+    await call('pE', { t: 'leave' }); assert.equal(take('pE')[0].t, 'left');
+    const msgs = take('dmL');
+    assert.ok(msgs.some(m => m.t === 'seat' && m.seat.seatId === A.seatId && m.seat.gone));
+    assert.ok(msgs.some(m => m.t === 'enc' && !m.enc.order.some(o => o.ref === 's:' + A.seatId)));
+    assert.equal(await getItem('S#' + code, 'SEAT#' + A.seatId), undefined);
+    assert.equal(await getItem('S#' + code, 'CHAR#' + A.seatId), undefined);
+    await call('fullY', { t: 'join', code, name: 'Late' }); assert.equal(last('fullY').t, 'welcome');
+    await call('pE2', { t: 'join', code, seatId: A.seatId, seatToken: A.seatToken }); assert.equal(last('pE2').code, 'bad_token');
+  });
+  await test('DM can remove a player: they are told, and the seat is freed; players cannot remove anyone', async () => {
+    const yseat = (await query('S#' + code, 'SEAT#')).find(s => s.name === 'Late').seatId;
+    await call('fullY', { t: 'kick', seatId: B.seatId }); assert.equal(last('fullY').code, 'not_dm');
+    await call('dmL', { t: 'kick', seatId: 'dm' }); assert.equal(last('dmL').code, 'not_found');
+    take('dmL');
+    await call('dmL', { t: 'kick', seatId: yseat });
+    assert.equal(take('fullY')[0].t, 'kicked');
+    assert.equal(await getItem('S#' + code, 'SEAT#' + yseat), undefined);
+    assert.equal(await getItem('C#fullY', 'C'), undefined);
+    assert.ok(take('dmL').some(m => m.t === 'seat' && m.seat.gone));
   });
   await test('expired session: join and messages refused', async () => {
     await doc.send(new UpdateCommand({ TableName: 'hud', Key: { pk: 'S#' + code, sk: 'META' }, UpdateExpression: 'SET expiresAt = :e', ExpressionAttributeValues: { ':e': 1 } }));

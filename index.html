@@ -934,7 +934,8 @@ function buildModel(ch){
   while((m=re.exec(all)))M.spCost[+m[2]]=+m[1];
   if((m=all.match(/(\d+)d(\d+)\s+Superiority Dice/i)))M.dieSize=+m[2];
   M.trackers.forEach(function(t){if(/superiority/i.test(t.name))M.sdId=t.id;if(/^sorcery points$/i.test(t.name))M.spId=t.id});
-  var ea=all.match(/attack (\d+) times/i);if(ea)M.perAction=Math.max(1,+ea[1]);
+  var ea=all.match(/attack\s+(\d+|two|three|four)\s+times|attack\s+(twice|thrice)/i);
+  if(ea){var ew=(ea[1]||ea[2]).toLowerCase(),en={two:2,twice:2,three:3,thrice:3,four:4}[ew]||+ew;if(en)M.perAction=Math.max(1,en)}
   M.savage=/roll the weapon.{0,3}s damage dice twice/i.test(all);
   M.onlyOne=/only use one maneuver per attack/i.test(all);
   if(/DC equals 8 \+ Strength\/Dexterity modifier/i.test(all)){
@@ -3068,14 +3069,16 @@ function sessRetry(){
   var s=Math.min(30,Math.pow(2,WSRETRY));WSRETRY++;
   WSTIMER=setTimeout(function(){WSTIMER=null;if(SS&&!WS)sessConnect()},s*1000*(0.75+Math.random()*0.5));
 }
-function sessPingStart(){sessPingStop();WSPING=setInterval(function(){
-  if(!sessSend({t:'ping'}))return;
-  clearTimeout(WSPONG);WSPONG=setTimeout(function(){if(WS)try{WS.close()}catch(e){}},20000);
-},240000)}
+function sessPingStart(){sessPingStop();WSPING=setInterval(function(){sessProbe(20000)},240000)}
+// Ask the server for a pong; if none arrives in time, treat the connection as dead and reconnect at once.
+function sessProbe(ms){if(!sessSend({t:'ping'}))return;clearTimeout(WSPONG);WSPONG=setTimeout(sessReconnectNow,ms)}
+function sessReconnectNow(){if(!SS)return;var old=WS;WS=null;WSOK=false;JOINED=false;sessPingStop();clearTimeout(WSTIMER);WSTIMER=null;WSRETRY=0;if(old)try{old.close()}catch(e){}sessConnect();sessRefresh()}
+// Coming back to the app (e.g. after the file picker): check the connection straight away.
+function sessCheck(){if(!SS)return;if(!WS){sessWake();return}if(WSOK)sessProbe(5000)}
 function sessPingStop(){clearInterval(WSPING);WSPING=null;clearTimeout(WSPONG);WSPONG=null}
 function sessWake(){if(SS&&!WS){clearTimeout(WSTIMER);WSTIMER=null;WSRETRY=0;sessConnect()}}
-document.addEventListener('visibilitychange',function(){if(document.visibilityState==='visible')sessWake()});
-window.addEventListener('online',sessWake);
+document.addEventListener('visibilitychange',function(){if(document.visibilityState==='visible')sessCheck()});
+window.addEventListener('online',sessCheck);window.addEventListener('pageshow',sessCheck);window.addEventListener('focus',sessCheck);
 
 var SERR={bad_code:'That code wasn’t found. Check it and try again.',expired:'That session has ended (sessions last 24 hours).',full:'That session is full.',
   bad_passphrase:'That host passphrase isn’t right.',bad_token:'This device’s seat in that session has gone. Join again with the code.',
@@ -3083,6 +3086,8 @@ var SERR={bad_code:'That code wasn’t found. Check it and try again.',expired:'
 function sessOn(m){
   var t=m.t;
   if(t==='pong'){clearTimeout(WSPONG);WSPONG=null;return}
+  if(t==='kicked'){sessEnd();toast('The DM removed you from the session.');return}
+  if(t==='left')return;
   if(t==='welcome'){
     var fresh=!!SPEND;
     if(fresh){SS={code:m.code,role:m.role,seatId:m.seatId,name:SPEND.name||'',rev:0,url:SESSION_URL};if(m.hostToken)SS.hostToken=m.hostToken;if(m.seatToken)SS.seatToken=m.seatToken;SPEND=null;SMSG=''}
@@ -3104,14 +3109,15 @@ function sessOn(m){
     if(m.re==='join'&&(m.code==='bad_token'||m.code==='expired'||m.code==='bad_code')){sessEnd();toast(m.code==='expired'?'The session has ended.':'Left the session: '+msg);return}
     if(m.code==='expired'){sessEnd();toast('The session has ended.');return}
     if(m.code==='not_joined'&&SS){sessSend(sessRejoinMsg());return}
-    if(['roll','npc.add','npc.set','npc.del','init.set','init.del','turn','combat'].indexOf(m.re)>=0){toast(ENCERR[m.code]||msg);return}
+    if(['roll','npc.add','npc.set','npc.del','init.set','init.del','turn','combat','kick'].indexOf(m.re)>=0){toast(ENCERR[m.code]||msg);return}
     if(m.code==='rate')toast('Slow down a moment, too many updates.');
     return;
   }
   if(!SNAP)return;
   if(t==='seat'&&m.seat){
     var s0=null;SNAP.seats.forEach(function(x){if(x.seatId===m.seat.seatId)s0=x});
-    if(s0)Object.keys(m.seat).forEach(function(k){s0[k]=m.seat[k]});else if(m.seat.online!==false)SNAP.seats.push(m.seat);
+    if(m.seat.gone){SNAP.seats=SNAP.seats.filter(function(x){return x.seatId!==m.seat.seatId});SNAP.chars=SNAP.chars.filter(function(c){return c.seatId!==m.seat.seatId})}
+    else if(s0)Object.keys(m.seat).forEach(function(k){s0[k]=m.seat[k]});else if(m.seat.online!==false)SNAP.seats.push(m.seat);
   }else if(t==='char'&&m.char){
     var put=false;SNAP.chars=SNAP.chars.map(function(c){if(c.seatId===m.char.seatId){put=true;return m.char}return c});if(!put)SNAP.chars.push(m.char);
     if(m.feed)sessFeed(m.feed);
@@ -3219,6 +3225,7 @@ function fillSession(){
     return;
   }
   if(!SS){
+    if(SMSG)add(el('p',{cls:'note ssmsg',role:'alert',text:SMSG}));
     add(el('p',{cls:'muted',text:'Play together: see the party’s HP and a shared feed of what happens. It’s optional, the app works on its own and offline without it.'}));
     add(el('p',{cls:'note',text:'Only play data is shared: name, class and level, HP, AC, speed, spell slots, active effects, concentration, death saves and spell names. Your D&D Beyond PDF never leaves this device. Sessions end after 24 hours.'}));
     add(el('h3',{text:'Join as a player'}));
@@ -3232,13 +3239,13 @@ function fillSession(){
     add(el('label',{cls:'fld'},['Your name',el('input',{id:'ssDm',type:'text',maxlength:'40',autocomplete:'off',value:keep.ssDm!=null?keep.ssDm:'DM'})]));
     add(el('label',{cls:'fld'},['Host passphrase',el('input',{id:'ssPass',type:'password',maxlength:'200',autocomplete:'current-password',value:keep.ssPass||''})]));
     add(el('button',{cls:'btn big','data-a':'ss-host',style:'margin-top:12px;width:100%',text:'Start a session'}));
-    if(SMSG)add(el('p',{cls:'note ssmsg',role:'status',text:SMSG}));
     if(SEVER)add(el('p',{cls:'muted ssdiag',text:'If this keeps happening, the server may not accept connections from this page. Page address: '+location.origin}));
     return;
   }
   var head=add(el('div',{cls:'sshead'}));
   head.appendChild(el('div',{},[el('span',{cls:'muted',text:'Join code'}),el('div',{cls:'sscode',text:SS.code})]));
   head.appendChild(el('button',{cls:'btn','data-a':'ss-copy',text:'Copy code'}));
+  if(!JOINED)add(el('button',{cls:'btn pri big','data-a':'ss-reconnect',style:'width:100%;margin:6px 0',text:'Reconnect now'}));
   add(el('p',{cls:'muted'},[el('i',{cls:'sdot'+(JOINED?' on':' wait'),'aria-hidden':'true'}),statusText()+' · '+(SS.role==='dm'?'You are the DM':'Sharing '+(S?S.char.name:'no character'))+(SNAP&&SNAP.expiresAt?' · ends at '+sessTime(SNAP.expiresAt):'')]));
   if(SS.role==='dm'){
     var hv=SNAP&&SNAP.settings&&SNAP.settings.hpView==='bar'?'bar':'exact';
@@ -3291,7 +3298,8 @@ function sessClick(a,b){
   }
   if(a==='ss-copy'){var cd=SS&&SS.code;if(cd&&navigator.clipboard)navigator.clipboard.writeText(cd).then(function(){toast('Code copied')},function(){toast('Code: '+cd)});else if(cd)toast('Code: '+cd);return}
   if(a==='ss-hp'){if(SS&&SS.role==='dm'&&(b.dataset.v==='bar'||b.dataset.v==='exact'))sessSend({t:'settings',hpView:b.dataset.v});return}
-  if(a==='ss-leave'){if(!SLEAVEARM){SLEAVEARM=true;fillSession();return}sessEnd();toast('Left the session');closeSheet();return}
+  if(a==='ss-leave'){if(!SLEAVEARM){SLEAVEARM=true;fillSession();return}if(SS&&SS.role==='player')sessSend({t:'leave'});sessEnd();toast('Left the session');closeSheet();return}
+  if(a==='ss-reconnect'){sessReconnectNow();return}
 }
 /* ---- encounter: DM screen (no character needed) and player initiative ---- */
 var DMTAB='init',DMOPEN=null,DMARM=null,DMMSG='';
@@ -3339,6 +3347,7 @@ function renderDM(){
   var top=el('div',{cls:'card dmtop'},[
     el('div',{},[el('span',{cls:'muted',text:'Join code'}),el('div',{cls:'sscode',text:SS.code})]),
     el('div',{cls:'dmtopb'},[el('span',{cls:'muted'},[el('i',{cls:'sdot'+(JOINED?' on':' wait'),'aria-hidden':'true'}),statusText()]),
+      JOINED?null:el('button',{cls:'btn pri','data-a':'ss-reconnect',text:'Reconnect now'}),
       el('button',{cls:'btn','data-a':'ss-copy',text:'Copy code'}),el('button',{cls:'btn','data-a':'ss-open',text:'Session settings'})])]);
   wrap.appendChild(top);
   var ip=el('section',{cls:'dmp dmp-init','aria-label':'Initiative'});wrap.appendChild(ip);dmInitPanel(ip);
@@ -3437,7 +3446,7 @@ function partyCards(box){
       el('b',{text:(d.name||s.name||'Player')+(SS&&SS.seatId===s.seatId?' (you)':'')}),
       el('span',{cls:'muted',text:' '+(s.name&&d.name&&s.name!==d.name?s.name+' · ':'')+(s.online?'online':'offline')}),
       hv2?el('div',{cls:'bar'},[el('i',{style:'width:'+hv2.pct+'%'})]):null
-    ].concat(lines.map(function(l){return el('div',{cls:'ssl',text:l})}))));
+    ].concat(lines.map(function(l){return el('div',{cls:'ssl',text:l})})).concat(isDM()?[el('button',{cls:'btn'+(DMARM==='kick:'+s.seatId?' dmg':''),'data-a':'dm-kick','data-seat':s.seatId,style:'margin-top:8px',text:DMARM==='kick:'+s.seatId?'Tap again to remove':'Remove from session'})]:[])));
   });
 }
 function feedList(box){
@@ -3486,10 +3495,11 @@ function fillInitSheet(){
   restoreInputs(box,keep);
 }
 function dmClick(a,b){
-  if(a!=='dm-end'&&a!=='dm-del'&&a!=='dm-out')DMARM=null;
+  if(a!=='dm-end'&&a!=='dm-del'&&a!=='dm-out'&&a!=='dm-kick')DMARM=null;
   DMMSG='';
   var e=encOf();
   if(a==='dm-tab'){DMTAB=b.dataset.v;render();return}
+  if(a==='dm-kick'){var kk='kick:'+b.dataset.seat;if(DMARM!==kk){DMARM=kk;render();return}DMARM=null;encMsg({t:'kick',seatId:b.dataset.seat});return}
   if(a==='dm-open'){DMOPEN=DMOPEN===b.dataset.ref?null:b.dataset.ref;render();return}
   if(a==='dm-start'){encMsg({t:'combat',action:'start'});return}
   if(a==='dm-next'||a==='dm-prev'){encMsg({t:'turn',dir:a==='dm-next'?'next':'prev'});return}

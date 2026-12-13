@@ -512,6 +512,30 @@ Resources:
             await broadcast(ev, conn.code, c => ({ t: 'snapshot', snapshot: view(raw, meta, c) }), raw.conns);
           }
 
+          // A player leaving (or the DM removing them) frees the seat: seat, character and turn-order entry go.
+          async function removeSeat(ev, code, meta, seatId, kicked) {
+            const pk = P(code);
+            const conns = (await query(pk, 'CONN#')).filter(c => c.seatId === seatId);
+            if (kicked) await Promise.all(conns.map(c => send(ev, c.connId, { t: 'kicked' })));
+            await Promise.all([del(pk, 'SEAT#' + seatId), del(pk, 'CHAR#' + seatId)].concat(conns.map(c => dropConn(code, c.connId))));
+            const it = await get(pk, 'ENC');
+            if (it && it.enc.order.some(o => o.ref === 's:' + seatId)) {
+              const res = await encChange(code, meta, e => { removeRef(e, 's:' + seatId); return null; });
+              if (res.enc) await broadcast(ev, code, c => ({ t: 'enc', enc: encView(res.enc, c) }));
+            }
+            await broadcast(ev, code, () => ({ t: 'seat', seat: { seatId, gone: true } }));
+          }
+          async function leave(ev, connId, conn, meta) {
+            if (conn.role !== 'player') { await dropConn(conn.code, connId); return send(ev, connId, { t: 'left' }); }
+            await send(ev, connId, { t: 'left' });
+            await removeSeat(ev, conn.code, meta, conn.seatId, false);
+          }
+          async function kick(ev, connId, conn, meta, msg) {
+            if (conn.role !== 'dm') return send(ev, connId, err('not_dm', 'kick'));
+            if (!okId(msg.seatId) || msg.seatId === 'dm' || !(await get(P(conn.code), 'SEAT#' + msg.seatId))) return send(ev, connId, err('not_found', 'kick'));
+            await removeSeat(ev, conn.code, meta, msg.seatId, true);
+          }
+
           async function onDisconnect(ev, connId) {
             joinTries.delete(connId);
             const conn = await get('C#' + connId, 'C');
@@ -553,6 +577,8 @@ Resources:
               if (!meta || meta.expiresAt <= now()) { await send(ev, connId, err('expired', msg.t)); return OK; }
               if (msg.t === 'char') await charUpdate(ev, connId, conn, meta, msg);
               else if (msg.t === 'settings') await settings(ev, connId, conn, meta, msg);
+              else if (msg.t === 'leave') await leave(ev, connId, conn, meta);
+              else if (msg.t === 'kick') await kick(ev, connId, conn, meta, msg);
               else if (['roll', 'npc.add', 'npc.set', 'npc.del', 'init.set', 'init.del', 'turn', 'combat'].includes(msg.t)) await encounter(ev, connId, conn, meta, msg);
               else await send(ev, connId, err('unknown', msg.t));
             } catch (e) {

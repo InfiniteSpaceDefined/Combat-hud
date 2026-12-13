@@ -1,0 +1,16 @@
+{
+  "name": "combat-hud-tests",
+  "private": true,
+  "description": "Local tests for the app. Needs character fixtures in tests/fixtures (not committed). The e2e suite also needs server dependencies: npm --prefix ../server install.",
+  "scripts": {
+    "test": "node app/t-undo.js && node app/t-new.js && node app/t-091.js && node e2e/t-session.js",
+    "serve": "node e2e/serve.js"
+  },
+  "devDependencies": {
+    "@aws-sdk/client-dynamodb": "3.1173.0",
+    "@aws-sdk/lib-dynamodb": "3.1173.0",
+    "dynalite": "4.0.0",
+    "jsdom": "31.0.1",
+    "ws": "8.23.0"
+  }
+}
